@@ -20,9 +20,11 @@ repos:
       - id: prettier
   - repo: local
     hooks:
+      # mypy's Django plugin loads settings, which require SALT_KEY; it
+      # encrypts nothing, so any value serves.
       - id: mypy
         name: mypy
-        entry: uv run mypy --install-types --non-interactive --explicit-package-bases ./app/
+        entry: env SALT_KEY=mypy-only uv run mypy --install-types --non-interactive --explicit-package-bases ./app/
         language: system
         pass_filenames: false
         types: [python]

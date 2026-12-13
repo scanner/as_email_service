@@ -181,9 +181,11 @@ markers = [
 addopts = "--durations=10 --durations-min=0.1"
 # Set before Django loads its settings. An empty SECURITY_LOG_FILE keeps the
 # security log on the console, so tests never write to a host's real
-# security log (the one fail2ban reads).
+# security log (the one fail2ban reads). Settings require SALT_KEY; tests
+# encrypt only into their own throwaway database, so any value serves.
 env = [
     "SECURITY_LOG_FILE=",
+    "SALT_KEY=pytest-only",
 ]
 
 [tool.uv.sources]
