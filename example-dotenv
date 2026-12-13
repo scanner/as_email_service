@@ -45,6 +45,12 @@ MAIL_DIRS=/mnt/mail_dirs
 # ASIMAPDelivery needs asimap 2.7.0 or later.
 #
 DEFAULT_LOCAL_DELIVERY=MHDelivery
+
+# The largest incoming webhook body accepted, in bytes. Larger ones get a 413.
+# The default, 80 MiB, holds a 50 MB message. Any proxy in front of the
+# service must allow bodies at least this large.
+#
+# DATA_UPLOAD_MAX_MEMORY_SIZE=83886080
 HOST_SPOOL_ROOT=/mnt/spool
 HOST_MAIL_ROOT=/mnt/mail_dirs
 HOST_DB_DIR=/mnt/dbs

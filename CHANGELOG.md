@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `DATA_UPLOAD_MAX_MEMORY_SIZE` setting for the largest incoming webhook body accepted (default 80 MiB, was a fixed 50 MiB)
+
+### Fixed
+
+- ForwardEmail webhooks for messages with large attachments are no longer refused with 413: alias webhook URLs now ask ForwardEmail to leave out the parsed attachments, which made the body about six times the attachments' size; the hourly alias sync updates existing aliases
+
 ## [0.10.2] - 2026-10-25
 
 ### Added

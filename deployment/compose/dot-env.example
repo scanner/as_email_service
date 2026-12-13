@@ -60,6 +60,11 @@ ADMINISTRATIVE_EMAIL_ADDRESS=admin@example.com
 # ASIMAPDelivery needs asimap 2.7.0 or later.  See docs/delivery-methods.md.
 DEFAULT_LOCAL_DELIVERY=ASIMAPDelivery
 
+# The largest incoming webhook body accepted, in bytes.  Larger ones get a
+# 413.  The default, 80 MiB, holds a 50 MB message.  Any proxy in front of
+# the service must allow bodies at least this large.
+# DATA_UPLOAD_MAX_MEMORY_SIZE=83886080
+
 # The service accounts created for a new server (comma-separated), and the
 # user that owns them.  Defaults shown.
 # EMAIL_SERVICE_ACCOUNTS=admin,abuse,postmaster,security,hostmaster,webmaster,support,www,noc

@@ -1523,11 +1523,18 @@ class ForwardEmailBackend(ProviderBackend):
         parameter exists solely to keep the URLs distinct per alias; the
         webhook view itself ignores it.
 
+        ``attachments=false`` tells forwardemail.net to leave the parsed
+        ``attachments`` array out of the webhook body.  It repeats every
+        attachment as a JSON array of byte values, about six times the
+        attachment's size, and ``handle_incoming_webhook`` reads only
+        ``raw``, which already holds the attachments.
+
         Args:
             email_account: The EmailAccount to get the webhook URL for
 
         Returns:
-            The full webhook URL with api_key and recipient query parameters
+            The full webhook URL with api_key, recipient and attachments
+            query parameters
         """
         # Get the base incoming webhook URL for this provider
         #
@@ -1543,10 +1550,14 @@ class ForwardEmailBackend(ProviderBackend):
         #
         base_url = f"https://{settings.SITE_NAME}"
         webhook_url_base = urljoin(base_url, webhook_path)
-        webhook_url = (
-            f"{webhook_url_base}?"
-            f"{urlencode({'api_key': email_account.server.api_key, 'recipient': email_account.email_address})}"
+        query = urlencode(
+            {
+                "api_key": email_account.server.api_key,
+                "recipient": email_account.email_address,
+                "attachments": "false",
+            }
         )
+        webhook_url = f"{webhook_url_base}?{query}"
 
         return webhook_url
 
