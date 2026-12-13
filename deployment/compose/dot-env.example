@@ -10,7 +10,7 @@
 # ------------------------------------------------------------------------------
 # The release to run; images have no "latest" tag.  A "-dev" suffix (e.g.
 # 0.10.1-dev) selects the image with the development tools installed.
-VERSION=0.10.1
+VERSION=0.11.0
 
 # localhost port gunicorn is published on, for the host's reverse proxy.
 PORT=8000

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-13
+
 ### Added
 
 - `DATA_UPLOAD_MAX_MEMORY_SIZE` setting for the largest incoming webhook body accepted (default 80 MiB, was a fixed 50 MiB)
