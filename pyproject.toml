@@ -183,9 +183,13 @@ addopts = "--durations=10 --durations-min=0.1"
 # security log on the console, so tests never write to a host's real
 # security log (the one fail2ban reads). Settings require SALT_KEY; tests
 # encrypt only into their own throwaway database, so any value serves.
+# DEBUG and COMPRESS_OFFLINE serve static files from the source tree and
+# compress them on demand, so tests need no collectstatic or compress run.
 env = [
     "SECURITY_LOG_FILE=",
     "SALT_KEY=pytest-only",
+    "DEBUG=true",
+    "COMPRESS_OFFLINE=false",
 ]
 
 [tool.uv.sources]
