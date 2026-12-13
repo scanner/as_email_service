@@ -783,7 +783,8 @@ class TestForwardEmailAPIMethods:
         WHEN:  get_webhook_url is called
         THEN:  the returned URL exactly matches the hook_incoming URL for
                this provider and domain, prefixed with https://SITE_NAME,
-               carrying both api_key and recipient query parameters
+               carrying the api_key, recipient and attachments=false query
+               parameters
         """
         backend = ForwardEmailBackend()
         server = server_factory()
@@ -800,6 +801,7 @@ class TestForwardEmailAPIMethods:
             {
                 "api_key": server.api_key,
                 "recipient": email_account.email_address,
+                "attachments": "false",
             }
         )
         expected_url = f"https://{settings.SITE_NAME}{expected_path}?{query}"

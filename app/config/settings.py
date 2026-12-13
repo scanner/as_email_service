@@ -50,6 +50,7 @@ env = environ.FileAwareEnv(
     COMPRESS_ENABLED=(bool, True),
     COMPRESS_OFFLINE=(bool, True),
     DATABASE_URL=(str, "sqlite:///:memory:"),
+    DATA_UPLOAD_MAX_MEMORY_SIZE=(int, 83_886_080),  # 80mib
     DEBUG=(bool, False),
     DEFAULT_FROM_EMAIL=(str, "admin@example.com"),
     DJANGO_SECRET_KEY=(str, get_random_string(50, random_chars)),
@@ -227,11 +228,13 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = "config.wsgi.application"
-# NOTE: Sized to ForwardEmail's 50mb maximum message size -- incoming
-#       webhooks deliver the entire message base64 encoded inside a json
-#       body, so the request body can be as large as the provider's limit.
+# NOTE: The largest incoming webhook body we accept. A ForwardEmail webhook
+#       carries the message as text in 'raw' plus its parsed text and html
+#       parts (attachments are left out by the webhook URL), so the default
+#       of 80mib holds ForwardEmail's 50mb maximum message with room for the
+#       parsed parts.
 #
-DATA_UPLOAD_MAX_MEMORY_SIZE = 52_428_800  # 50mib
+DATA_UPLOAD_MAX_MEMORY_SIZE = env("DATA_UPLOAD_MAX_MEMORY_SIZE")
 REST_FRAMEWORK = {
     # All access to the as_email API requires authentication. Additional
     # permissions are defined on each of the models.

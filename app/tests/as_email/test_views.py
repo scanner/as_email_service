@@ -292,17 +292,28 @@ def test_incoming_webhook(
 
 ####################################################################
 #
-def test_incoming_webhook_too_big_returns_413(
+@pytest.mark.parametrize(
+    "body_size,expected_status",
+    [
+        (1024, 200),
+        (1025, 413),
+    ],
+)
+def test_incoming_webhook_body_size_limit(
     email_account_factory: Callable[..., EmailAccount],
     api_client: type[APIClient],
     mock_webhook_provider: Callable,
     settings: LazySettings,
+    body_size: int,
+    expected_status: int,
 ) -> None:
     """
-    GIVEN a webhook POST whose body exceeds DATA_UPLOAD_MAX_MEMORY_SIZE
-    WHEN  the provider backend tries to read request.body
-    THEN  the view returns a 413 instead of an unhandled RequestDataTooBig
-          error (AS-EMAIL-SERVICE-3K)
+    GIVEN a webhook POST whose body is at or just over
+          DATA_UPLOAD_MAX_MEMORY_SIZE
+    WHEN  the provider backend reads request.body
+    THEN  a body at the limit is accepted, and one over it gets a 413
+          instead of an unhandled RequestDataTooBig error
+          (AS-EMAIL-SERVICE-3K)
     """
     ea = email_account_factory()
     ea.save()
@@ -332,9 +343,9 @@ def test_incoming_webhook_too_big_returns_413(
     )
 
     client = api_client()
-    r = client.post(url, "x" * 2048, content_type="application/json")
+    r = client.post(url, "x" * body_size, content_type="application/json")
 
-    assert r.status_code == 413
+    assert r.status_code == expected_status
 
 
 ####################################################################
