@@ -190,7 +190,7 @@ container.
 Edit `.env` to set the version to run, then pull and recreate:
 
 ```sh
-# In .env: VERSION=0.10.2
+# In .env: VERSION=0.11.0
 docker compose pull
 docker compose up -d
 ```
