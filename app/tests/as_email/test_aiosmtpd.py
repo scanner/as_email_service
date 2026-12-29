@@ -2373,11 +2373,29 @@ class TestReceivedHeader:
                 ("::ffff:192.0.2.5", 40000),
                 "from mx.example.org ([192.0.2.5])",
             ),
+            (
+                "[192.0.2.5]",
+                ("192.0.2.5", 40000),
+                "from [192.0.2.5] ([192.0.2.5])",
+            ),
+            (
+                "[IPv6:2001:db8::1]",
+                ("2001:db8::1", 40000),
+                "from [IPv6:2001:db8::1] ([IPv6:2001:db8::1])",
+            ),
             (None, ("192.0.2.5", 40000), "from [192.0.2.5]"),
             ("mx.example.org", None, "from mx.example.org"),
             (None, None, "from unknown"),
         ],
-        ids=["ipv6", "ipv4-mapped-ipv6", "no-helo", "no-peer", "neither"],
+        ids=[
+            "ipv6",
+            "ipv4-mapped-ipv6",
+            "ipv4-literal-ehlo",
+            "ipv6-literal-ehlo",
+            "no-helo",
+            "no-peer",
+            "neither",
+        ],
     )
     def test_build_received_header_from_clause_variants(
         self,
@@ -2448,21 +2466,45 @@ class TestReceivedHeader:
 
     ####################################################################
     #
-    def test_build_received_header_sanitizes_crlf(self) -> None:
+    @pytest.mark.parametrize(
+        "malicious_ehlo",
+        [
+            "evil.example\r\nX-Injected: bad",
+            (
+                "relay.trusted.example by mx.trusted.example "
+                "with ESMTPS; Tue, 29 Dec 2026 00:00:00 +0000"
+            ),
+            "bad host (comment)",
+            "[not-an-ip]",
+        ],
+        ids=[
+            "crlf-injection",
+            "spoofed-hop",
+            "spaces-and-parens",
+            "bad-literal",
+        ],
+    )
+    def test_build_received_header_rejects_invalid_ehlo_hostname(
+        self, malicious_ehlo: str
+    ) -> None:
         """
-        Given a malicious HELO hostname containing CR/LF characters
+        Given an invalid or crafted EHLO argument (CR/LF, spaces, semicolons)
         When build_received_header is called
-        Then CR/LF are stripped so header injection cannot occur
+        Then the untrusted EHLO string is dropped and only the peer IP literal is used
         """
         sess = SMTPSession(None)  # type: ignore[arg-type]
-        sess.host_name = "evil.example\r\nX-Injected: bad"
-        sess.peer = ("192.0.2.10", 12345)  # type: ignore[assignment]
+        sess.host_name = malicious_ehlo
+        sess.peer = ("203.0.113.9", 12345)  # type: ignore[assignment]
         sess.extended_smtp = True
         ts = datetime(2026, 12, 29, 12, 30, 0, tzinfo=UTC)
 
         header = build_received_header(sess, "mail.apricot.com", timestamp=ts)
         assert "\r" not in header
         assert "\n" not in header
+        assert header == (
+            "from [203.0.113.9] by mail.apricot.com with ESMTP; "
+            "Tue, 29 Dec 2026 12:30:00 +0000"
+        )
 
         raw = prepend_received_header(
             b"From: a@example.com\r\n\r\nHi\r\n", header
@@ -2470,6 +2512,34 @@ class TestReceivedHeader:
         parsed = email.message_from_bytes(raw, policy=email.policy.default)
         assert parsed.get("X-Injected") is None
         assert len(parsed.get_all("Received", [])) == 1
+
+    ####################################################################
+    #
+    def test_prepend_received_header_matches_first_line_ending(self) -> None:
+        """
+        Given messages with CRLF headers vs bare-LF headers (even with a CRLF blank line)
+        When prepend_received_header is called
+        Then the prepended Received header matches the first header line's terminator
+        """
+        hop = (
+            "from client.example ([192.0.2.1]) "
+            "by mail.apricot.com with ESMTPS; "
+            "Tue, 29 Dec 2026 12:01:00 +0000"
+        )
+
+        # Bare LF headers followed by a CRLF separator should prepend LF-terminated Received
+        mixed_lf_headers = b"From: a@example.net\nTo: b@example.com\n\r\nHi\n"
+        updated_lf = prepend_received_header(mixed_lf_headers, hop)
+        prepended_lf = updated_lf[: len(updated_lf) - len(mixed_lf_headers)]
+        assert b"\r\n" not in prepended_lf
+        assert prepended_lf.endswith(b"\n")
+
+        # Standard CRLF headers should prepend CRLF-terminated Received
+        crlf_headers = b"From: a@example.net\r\nTo: b@example.com\r\n\r\nHi\r\n"
+        updated_crlf = prepend_received_header(crlf_headers, hop)
+        prepended_crlf = updated_crlf[: len(updated_crlf) - len(crlf_headers)]
+        assert prepended_crlf.endswith(b"\r\n")
+        assert b"\n" not in prepended_crlf.replace(b"\r\n", b"")
 
     ####################################################################
     #

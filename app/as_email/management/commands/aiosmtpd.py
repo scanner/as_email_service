@@ -16,6 +16,7 @@ import email
 import email.policy
 import ipaddress
 import logging
+import re
 import ssl
 import time
 from base64 import b64decode
@@ -123,11 +124,52 @@ def format_dnsbl_providers(detected_by: Iterable[tuple[str, list[str]]]) -> str:
     return ", ".join(providers)
 
 
+# RFC 5321 / RFC 1123 hostname: dot-separated labels of 1-63 alnum/hyphen chars,
+# no leading/trailing hyphen per label, optional trailing dot, total <= 253 chars.
+_HOSTNAME_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$"
+)
+
+
 ########################################################################
 #
 def _sanitize_header_token(value: str) -> str:
     """Collapse whitespace and strip CR/LF to prevent header injection."""
     return " ".join(value.split())
+
+
+########################################################################
+#
+def _validate_ehlo_hostname(value: str) -> str:
+    """
+    Validate a client-supplied HELO/EHLO domain or RFC 5321 address-literal.
+
+    Returns the validated token, or an empty string if the argument does not
+    look like a valid hostname or IP address-literal (preventing clients from
+    injecting spoofed Received clauses via spaces or semicolons in EHLO).
+    """
+    candidate = value.strip()
+    if not candidate or len(candidate) > 253:
+        return ""
+
+    if candidate.startswith("[") and candidate.endswith("]"):
+        inner = candidate[1:-1]
+        if inner[:5].lower() == "ipv6:":
+            try:
+                addr = ipaddress.IPv6Address(inner[5:])
+                return f"[IPv6:{addr}]"
+            except ValueError:
+                return ""
+        try:
+            addr_v4 = ipaddress.IPv4Address(inner)
+            return f"[{addr_v4}]"
+        except ValueError:
+            return ""
+
+    if _HOSTNAME_RE.match(candidate):
+        return candidate
+    return ""
 
 
 ########################################################################
@@ -171,7 +213,7 @@ def build_received_header(
         field name prefix).
     """
     host_name = (
-        _sanitize_header_token(session.host_name) if session.host_name else ""
+        _validate_ehlo_hostname(session.host_name) if session.host_name else ""
     )
 
     peer_ip: str | None = None
@@ -233,11 +275,10 @@ def prepend_received_header(msg_bytes: bytes, received_value: str) -> bytes:
     re-serializing existing headers or body bytes, preserving original
     encodings and any upstream DKIM signatures.
     """
-    policy = (
-        email.policy.SMTP
-        if b"\r\n" in msg_bytes[:1024]
-        else email.policy.default
-    )
+    # Match the line ending of the first header line in msg_bytes.
+    first_lf = msg_bytes.find(b"\n")
+    use_crlf = first_lf > 0 and msg_bytes[first_lf - 1 : first_lf] == b"\r"
+    policy = email.policy.SMTP if use_crlf else email.policy.default
     return policy.fold_binary("Received", received_value) + msg_bytes
 
 
