@@ -6,6 +6,8 @@ Test the aiosmtpd daemon/django command.
 
 # system imports
 #
+import email
+import email.policy
 import logging
 import re
 from collections.abc import Callable, Generator
@@ -37,9 +39,11 @@ from as_email.management.commands.aiosmtpd import (
     Authenticator,
     Command,
     RelayHandler,
+    build_received_header,
     categorize_recipients,
     format_dnsbl_providers,
     port_or_off,
+    prepend_received_header,
     relay_email_to_provider,
     validate_from_header,
 )
@@ -2295,3 +2299,405 @@ class TestSecurityLogging:
             m = re.match(pattern, line)
             assert m is not None, f"Pattern did not match line: {line}"
             assert m.group("host") == expected_ip
+
+
+########################################################################
+########################################################################
+#
+class TestReceivedHeader:
+    """Tests for RFC 5321 / RFC 3848 Received header generation and prepending."""
+
+    ####################################################################
+    #
+    @pytest.mark.parametrize(
+        "extended_smtp,has_tls,authenticated,expected_proto",
+        [
+            (True, True, True, "ESMTPSA"),
+            (True, True, False, "ESMTPS"),
+            (True, False, True, "ESMTPA"),
+            (True, False, False, "ESMTP"),
+            (False, True, False, "SMTPS"),
+            (False, False, False, "SMTP"),
+        ],
+        ids=["esmtpsa", "esmtps", "esmtpa", "esmtp", "smtps", "smtp"],
+    )
+    def test_build_received_header_protocols(
+        self,
+        extended_smtp: bool,
+        has_tls: bool,
+        authenticated: bool,
+        expected_proto: str,
+    ) -> None:
+        """
+        Given various combinations of ESMTP, TLS, and SMTP AUTH session state
+        When build_received_header is called
+        Then it emits the corresponding RFC 3848 / RFC 5321 protocol token
+        """
+        sess = SMTPSession(None)  # type: ignore[arg-type]
+        sess.peer = ("192.0.2.10", 54321)  # type: ignore[assignment]
+        sess.host_name = "client.example.org"
+        sess.extended_smtp = extended_smtp
+        sess.ssl = (
+            {"cipher": ("TLS_AES_256_GCM_SHA384", "TLSv1.3", 256)}
+            if has_tls
+            else None
+        )
+        sess.authenticated = authenticated
+
+        ts = datetime(2026, 12, 29, 12, 30, 0, tzinfo=UTC)
+        header = build_received_header(
+            sess,
+            "mail.apricot.com",
+            ["alice@example.com"],
+            timestamp=ts,
+        )
+
+        assert header == (
+            f"from client.example.org ([192.0.2.10]) "
+            f"by mail.apricot.com with {expected_proto} "
+            f"for <alice@example.com>; Tue, 29 Dec 2026 12:30:00 +0000"
+        )
+
+    ####################################################################
+    #
+    @pytest.mark.parametrize(
+        "host_name,peer,expected_from",
+        [
+            (
+                "mx.example.org",
+                ("2001:db8::1", 40000),
+                "from mx.example.org ([IPv6:2001:db8::1])",
+            ),
+            (
+                "mx.example.org",
+                ("::ffff:192.0.2.5", 40000),
+                "from mx.example.org ([192.0.2.5])",
+            ),
+            (None, ("192.0.2.5", 40000), "from [192.0.2.5]"),
+            ("mx.example.org", None, "from mx.example.org"),
+            (None, None, "from unknown"),
+        ],
+        ids=["ipv6", "ipv4-mapped-ipv6", "no-helo", "no-peer", "neither"],
+    )
+    def test_build_received_header_from_clause_variants(
+        self,
+        host_name: str | None,
+        peer: tuple[str, int] | None,
+        expected_from: str,
+    ) -> None:
+        """
+        Given different HELO hostnames and IPv4/IPv6/missing peer values
+        When build_received_header is called
+        Then the from clause uses RFC 5321 address-literal formatting
+        """
+        sess = SMTPSession(None)  # type: ignore[arg-type]
+        sess.host_name = host_name
+        sess.peer = peer  # type: ignore[assignment]
+        sess.extended_smtp = True
+
+        ts = datetime(2026, 12, 29, 12, 30, 0, tzinfo=UTC)
+        header = build_received_header(sess, "mail.apricot.com", timestamp=ts)
+        assert header.startswith(f"{expected_from} by mail.apricot.com ")
+
+    ####################################################################
+    #
+    def test_build_received_header_for_clause_bcc_privacy(self) -> None:
+        """
+        Given single, duplicated, display-named, or multiple recipients
+        When build_received_header is called
+        Then `for <addr>` is included only for a single unique recipient
+        """
+        sess = SMTPSession(None)  # type: ignore[arg-type]
+        sess.host_name = "client.example.org"
+        sess.peer = ("192.0.2.10", 54321)  # type: ignore[assignment]
+        sess.extended_smtp = True
+        ts = datetime(2026, 12, 29, 12, 30, 0, tzinfo=UTC)
+
+        # Single recipient with display name
+        single = build_received_header(
+            sess,
+            "mail.apricot.com",
+            ["Alice <alice@example.com>"],
+            timestamp=ts,
+        )
+        assert " for <alice@example.com>;" in single
+
+        # Duplicate copies of the same recipient still count as one
+        dup = build_received_header(
+            sess,
+            "mail.apricot.com",
+            ["alice@example.com", "ALICE@example.com"],
+            timestamp=ts,
+        )
+        assert " for <alice@example.com>;" in dup
+
+        # Multiple distinct recipients omit `for` to protect BCC privacy
+        multi = build_received_header(
+            sess,
+            "mail.apricot.com",
+            ["alice@example.com", "bob@example.com"],
+            timestamp=ts,
+        )
+        assert " for " not in multi
+
+        # Empty recipient list omits `for`
+        empty = build_received_header(
+            sess, "mail.apricot.com", [], timestamp=ts
+        )
+        assert " for " not in empty
+
+    ####################################################################
+    #
+    def test_build_received_header_sanitizes_crlf(self) -> None:
+        """
+        Given a malicious HELO hostname containing CR/LF characters
+        When build_received_header is called
+        Then CR/LF are stripped so header injection cannot occur
+        """
+        sess = SMTPSession(None)  # type: ignore[arg-type]
+        sess.host_name = "evil.example\r\nX-Injected: bad"
+        sess.peer = ("192.0.2.10", 12345)  # type: ignore[assignment]
+        sess.extended_smtp = True
+        ts = datetime(2026, 12, 29, 12, 30, 0, tzinfo=UTC)
+
+        header = build_received_header(sess, "mail.apricot.com", timestamp=ts)
+        assert "\r" not in header
+        assert "\n" not in header
+
+        raw = prepend_received_header(
+            b"From: a@example.com\r\n\r\nHi\r\n", header
+        )
+        parsed = email.message_from_bytes(raw, policy=email.policy.default)
+        assert parsed.get("X-Injected") is None
+        assert len(parsed.get_all("Received", [])) == 1
+
+    ####################################################################
+    #
+    def test_prepend_received_header_order_and_bytes_preserved(self) -> None:
+        """
+        Given raw RFC 5322 bytes with an existing Received header
+        When prepend_received_header is called
+        Then the new Received header is placed first without altering body bytes
+        """
+        original_body = b"Hello world!\r\nSecond line.\r\n"
+        original = (
+            b"Received: from origin.example by upstream.example; "
+            b"Tue, 29 Dec 2026 12:00:00 +0000\r\n"
+            b"From: sender@example.com\r\n"
+            b"Subject: Test\r\n"
+            b"\r\n" + original_body
+        )
+        new_hop = (
+            "from upstream.example ([198.51.100.7]) "
+            "by mail.apricot.com with ESMTPS; "
+            "Tue, 29 Dec 2026 12:01:00 +0000"
+        )
+
+        updated = prepend_received_header(original, new_hop)
+        assert updated.endswith(original)
+        assert b"\r\n" in updated.split(b"\r\n\r\n", 1)[0]
+
+        parsed = email.message_from_bytes(updated, policy=email.policy.default)
+        received_headers = parsed.get_all("Received", [])
+        assert len(received_headers) == 2
+        assert "by mail.apricot.com with ESMTPS" in received_headers[0]
+        assert "by upstream.example" in received_headers[1]
+
+    ####################################################################
+    #
+    @pytest.mark.asyncio
+    async def test_handle_DATA_prepends_received_for_local_delivery(
+        self,
+        email_account_factory: Callable[..., EmailAccount],
+        faker: Faker,
+        aiosmtp_session: SMTPSession,
+        aiosmtp_envelope: Callable[..., SMTPEnvelope],
+        mocker: MockerFixture,
+        tmp_path: Path,
+    ) -> None:
+        """
+        Given an incoming SMTP message for a local recipient
+        When handle_DATA processes the message
+        Then the bytes passed to deliver_email_locally start with a Received header
+        """
+        ea = await sync_to_async(email_account_factory)()
+        await ea.asave()
+
+        sess = aiosmtp_session
+        sess.host_name = "sender-mx.example.net"
+        sess.extended_smtp = True
+        sess.ssl = {"cipher": ("TLS_AES_256_GCM_SHA384", "TLSv1.3", 256)}
+        sess.authenticated = False
+
+        mock_deliver_local = mocker.patch(
+            "as_email.management.commands.aiosmtpd.deliver_email_locally",
+            new_callable=mocker.AsyncMock,
+        )
+
+        authenticator = Authenticator()
+        handler = RelayHandler(str(tmp_path), authenticator)
+        smtp_server = SMTP(
+            handler,
+            authenticator=authenticator,
+            hostname="mail.apricot.com",
+        )
+        envelope = aiosmtp_envelope(msg_from=faker.email(), to=ea.email_address)
+        # Prepend a prior upstream hop so we also verify header ordering.
+        assert envelope.original_content is not None
+        envelope.original_content = (
+            b"Received: from origin.example by sender-mx.example.net; "
+            b"Tue, 29 Dec 2026 12:00:00 +0000\n" + envelope.original_content
+        )
+
+        await handler.handle_MAIL(
+            smtp_server, sess, envelope, faker.email(), []
+        )
+        await handler.handle_RCPT(
+            smtp_server, sess, envelope, ea.email_address, []
+        )
+
+        response = await handler.handle_DATA(smtp_server, sess, envelope)
+        assert response == "250 OK"
+
+        mock_deliver_local.assert_called_once()
+        delivered_bytes: bytes = mock_deliver_local.call_args[0][2]
+        parsed = email.message_from_bytes(
+            delivered_bytes, policy=email.policy.default
+        )
+        received_headers = parsed.get_all("Received", [])
+        assert len(received_headers) == 2
+        assert sess.peer is not None
+        assert (
+            f"from sender-mx.example.net ([{sess.peer[0]}])"
+            in received_headers[0]
+        )
+        assert "by mail.apricot.com with ESMTPS" in received_headers[0]
+        assert f"for <{ea.email_address.lower()}>;" in received_headers[0]
+        assert "by sender-mx.example.net" in received_headers[1]
+
+    ####################################################################
+    #
+    @pytest.mark.asyncio
+    async def test_handle_DATA_prepends_received_for_remote_relay(
+        self,
+        email_account_factory: Callable[..., EmailAccount],
+        faker: Faker,
+        aiosmtp_session: SMTPSession,
+        aiosmtp_envelope: Callable[..., SMTPEnvelope],
+        mocker: MockerFixture,
+        tmp_path: Path,
+    ) -> None:
+        """
+        Given an authenticated TLS session relaying to a remote recipient
+        When handle_DATA processes the message
+        Then the EmailMessage relayed to the provider has a prepended ESMTPSA Received header
+        """
+        ea = await sync_to_async(email_account_factory)()
+        await ea.asave()
+
+        sess = aiosmtp_session
+        sess.host_name = "mua.example.net"
+        sess.extended_smtp = True
+        sess.ssl = {"cipher": ("TLS_AES_256_GCM_SHA384", "TLSv1.3", 256)}
+        sess.authenticated = True
+        sess.auth_data = ea  # type: ignore[assignment]
+
+        mock_relay = mocker.patch(
+            "as_email.management.commands.aiosmtpd.relay_email_to_provider",
+            new_callable=mocker.AsyncMock,
+        )
+
+        authenticator = Authenticator()
+        handler = RelayHandler(str(tmp_path), authenticator)
+        smtp_server = SMTP(
+            handler,
+            authenticator=authenticator,
+            hostname="mail.apricot.com",
+        )
+        remote_to = faker.email()
+        envelope = aiosmtp_envelope(msg_from=ea.email_address, to=remote_to)
+
+        await handler.handle_MAIL(
+            smtp_server, sess, envelope, ea.email_address, []
+        )
+        await handler.handle_RCPT(smtp_server, sess, envelope, remote_to, [])
+
+        response = await handler.handle_DATA(smtp_server, sess, envelope)
+        assert response == "250 OK"
+
+        mock_relay.assert_called_once()
+        relayed_msg: EmailMessage = mock_relay.call_args[0][2]
+        assert relayed_msg.keys()[0] == "Received"
+        received = relayed_msg["Received"]
+        assert "from mua.example.net" in received
+        assert "by mail.apricot.com with ESMTPSA" in received
+        assert f"for <{remote_to}>;" in received
+
+    ####################################################################
+    #
+    @pytest.mark.asyncio
+    async def test_handle_DATA_omits_for_clause_on_multiple_recipients(
+        self,
+        email_account_factory: Callable[..., EmailAccount],
+        faker: Faker,
+        aiosmtp_session: SMTPSession,
+        aiosmtp_envelope: Callable[..., SMTPEnvelope],
+        mocker: MockerFixture,
+        tmp_path: Path,
+    ) -> None:
+        """
+        Given a message with both a local and a remote recipient
+        When handle_DATA processes the message
+        Then both paths receive the Received header without a `for` clause
+        """
+        ea1 = await sync_to_async(email_account_factory)()
+        await ea1.asave()
+        ea2 = await sync_to_async(email_account_factory)()
+        await ea2.asave()
+
+        sess = aiosmtp_session
+        sess.host_name = "mua.example.net"
+        sess.extended_smtp = True
+        sess.ssl = {"cipher": ("TLS_AES_256_GCM_SHA384", "TLSv1.3", 256)}
+        sess.authenticated = True
+        sess.auth_data = ea1  # type: ignore[assignment]
+
+        mock_deliver_local = mocker.patch(
+            "as_email.management.commands.aiosmtpd.deliver_email_locally",
+            new_callable=mocker.AsyncMock,
+        )
+        mock_relay = mocker.patch(
+            "as_email.management.commands.aiosmtpd.relay_email_to_provider",
+            new_callable=mocker.AsyncMock,
+        )
+
+        authenticator = Authenticator()
+        handler = RelayHandler(str(tmp_path), authenticator)
+        smtp_server = SMTP(
+            handler,
+            authenticator=authenticator,
+            hostname="mail.apricot.com",
+        )
+        remote_to = faker.email()
+        envelope = aiosmtp_envelope(msg_from=ea1.email_address, to=remote_to)
+
+        await handler.handle_MAIL(
+            smtp_server, sess, envelope, ea1.email_address, []
+        )
+        await handler.handle_RCPT(
+            smtp_server, sess, envelope, ea2.email_address, []
+        )
+        await handler.handle_RCPT(smtp_server, sess, envelope, remote_to, [])
+
+        response = await handler.handle_DATA(smtp_server, sess, envelope)
+        assert response == "250 OK"
+
+        delivered_msg = email.message_from_bytes(
+            mock_deliver_local.call_args[0][2], policy=email.policy.default
+        )
+        relayed_msg: EmailMessage = mock_relay.call_args[0][2]
+
+        for msg in (delivered_msg, relayed_msg):
+            assert msg.keys()[0] == "Received"
+            assert "by mail.apricot.com with ESMTPSA;" in msg["Received"]
+            assert " for " not in msg["Received"]

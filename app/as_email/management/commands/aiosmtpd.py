@@ -14,6 +14,7 @@ object.
 import asyncio
 import email
 import email.policy
+import ipaddress
 import logging
 import ssl
 import time
@@ -21,7 +22,7 @@ from base64 import b64decode
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
-from email.utils import parseaddr
+from email.utils import format_datetime, parseaddr
 from typing import Any
 
 # 3rd party imports
@@ -120,6 +121,124 @@ def format_dnsbl_providers(detected_by: Iterable[tuple[str, list[str]]]) -> str:
         category = ",".join(categories)
         providers.append(f"{name}: {category}")
     return ", ".join(providers)
+
+
+########################################################################
+#
+def _sanitize_header_token(value: str) -> str:
+    """Collapse whitespace and strip CR/LF to prevent header injection."""
+    return " ".join(value.split())
+
+
+########################################################################
+#
+def _format_ip_literal(peer_ip: str) -> str:
+    """Format an IP address as an RFC 5321 address-literal."""
+    try:
+        addr = ipaddress.ip_address(peer_ip)
+    except ValueError:
+        return f"[{_sanitize_header_token(peer_ip)}]"
+
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return f"[{addr.ipv4_mapped}]"
+        return f"[IPv6:{addr}]"
+    return f"[{addr}]"
+
+
+########################################################################
+#
+def build_received_header(
+    session: SMTPSession,
+    server_hostname: str,
+    rcpt_tos: list[str] | None = None,
+    timestamp: datetime | None = None,
+) -> str:
+    """
+    Build an RFC 5321 section 4.4 / RFC 3848 Received header value.
+
+    Args:
+        session: Active aiosmtpd Session containing peer, HELO/EHLO hostname,
+            TLS state, and authentication state.
+        server_hostname: Hostname of this SMTP relay (the ``by`` domain).
+        rcpt_tos: Valid envelope recipients for this transaction. Per RFC 5321
+            section 4.4 / 7.2, ``for <addr>`` is only included when there is
+            exactly one unique recipient so BCC addresses are never disclosed.
+        timestamp: Optional UTC/aware datetime override (defaults to now UTC).
+
+    Returns:
+        The unfolded ``Received`` header value (without the ``Received: ``
+        field name prefix).
+    """
+    host_name = (
+        _sanitize_header_token(session.host_name) if session.host_name else ""
+    )
+
+    peer_ip: str | None = None
+    if session.peer is not None:
+        if isinstance(session.peer, tuple) and session.peer:
+            peer_ip = str(session.peer[0])
+        elif isinstance(session.peer, str):
+            peer_ip = session.peer
+
+    addr_literal = _format_ip_literal(peer_ip) if peer_ip else ""
+
+    if host_name and addr_literal:
+        from_clause = f"from {host_name} ({addr_literal})"
+    elif host_name:
+        from_clause = f"from {host_name}"
+    elif addr_literal:
+        from_clause = f"from {addr_literal}"
+    else:
+        from_clause = "from unknown"
+
+    by_host = _sanitize_header_token(server_hostname) or "localhost"
+
+    has_tls = session.ssl is not None
+    if session.extended_smtp:
+        protocol = "ESMTP"
+        if has_tls:
+            protocol += "S"
+        if session.authenticated:
+            protocol += "A"
+    else:
+        protocol = "SMTPS" if has_tls else "SMTP"
+
+    for_clause = ""
+    if rcpt_tos:
+        unique_addrs: list[str] = []
+        seen: set[str] = set()
+        for rcpt in rcpt_tos:
+            _, addr = parseaddr(rcpt)
+            addr = _sanitize_header_token(addr)
+            if addr and addr.lower() not in seen:
+                seen.add(addr.lower())
+                unique_addrs.append(addr)
+        if len(unique_addrs) == 1:
+            for_clause = f" for <{unique_addrs[0]}>"
+
+    dt = timestamp if timestamp is not None else datetime.now(UTC)
+    date_str = format_datetime(dt)
+
+    return f"{from_clause} by {by_host} with {protocol}{for_clause}; {date_str}"
+
+
+########################################################################
+#
+def prepend_received_header(msg_bytes: bytes, received_value: str) -> bytes:
+    """
+    Prepend a ``Received`` header to raw RFC 5322 message bytes.
+
+    Prepends at the top of the message (per RFC 5321 section 4.4) without
+    re-serializing existing headers or body bytes, preserving original
+    encodings and any upstream DKIM signatures.
+    """
+    policy = (
+        email.policy.SMTP
+        if b"\r\n" in msg_bytes[:1024]
+        else email.policy.default
+    )
+    return policy.fold_binary("Received", received_value) + msg_bytes
 
 
 ########################################################################
@@ -1038,6 +1157,15 @@ class RelayHandler:
         # Validate FROM header for authenticated sessions
         if from_error := validate_from_header(msg, account):
             return from_error
+
+        # Prepend an RFC 5321 / RFC 3848 Received trace header before local
+        # delivery and/or outbound relay.
+        server_hostname = server.hostname or settings.SITE_NAME
+        received_value = build_received_header(
+            session, server_hostname, local_addrs + remote_addrs
+        )
+        msg_bytes = prepend_received_header(msg_bytes, received_value)
+        msg = email.message_from_bytes(msg_bytes, policy=email.policy.default)
 
         # Deliver to local addresses if any
         if local_addrs:
