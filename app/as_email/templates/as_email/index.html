@@ -709,25 +709,43 @@
 
     <div id="asemail-vue-app">
       {% if email_accounts %}
+        {% if email_accounts|length > 1 %}
+          <div class="field mb-4">
+            <label class="label" for="account-filter">Filter email accounts</label>
+            <div class="control">
+              <input id="account-filter" class="input" type="search"
+                     placeholder="Search by address or domain"
+                     v-model="accountFilter" @keydown.esc="accountFilter = ''">
+            </div>
+            <p class="help" role="status">
+              <span v-if="!matchingAccounts.size">No matching email accounts.</span>
+              <span v-else-if="accountFilter.trim()">
+                Showing [[ matchingAccounts.size ]] of [[ initialData.num_email_accounts ]] accounts
+              </span>
+            </p>
+          </div>
+        {% endif %}
         {% for email_account in email_accounts %}
-          <email-account
-            :initial-expanded="initialData.num_email_accounts === 1"
-            v-model:pk="emailAccountsData.pk{{ email_account.pk }}.pk"
-            v-model:url="emailAccountsData.pk{{ email_account.pk }}.url"
-            v-model:email-address="emailAccountsData.pk{{ email_account.pk }}.email_address"
-            v-model:delivery-methods-url="emailAccountsData.pk{{ email_account.pk }}.delivery_methods_url"
-            v-model:message-filter-rules="emailAccountsData.pk{{ email_account.pk }}.message_filter_rules"
-            v-model:num-bounces="emailAccountsData.pk{{ email_account.pk }}.num_bounces"
-            v-model:deactivated="emailAccountsData.pk{{ email_account.pk }}.deactivated"
-            v-model:deactivated-reason="emailAccountsData.pk{{ email_account.pk }}.deactivated_reason"
-            :dm-total="emailAccountsData.pk{{ email_account.pk }}.dm_total"
-            :dm-enabled="emailAccountsData.pk{{ email_account.pk }}.dm_enabled"
-            :aliased-from="emailAccountsData.pk{{ email_account.pk }}.aliased_from"
-            v-model:scan-incoming-spam="emailAccountsData.pk{{ email_account.pk }}.scan_incoming_spam"
-            :refresh-aliased-from="refreshAliasedFrom"
-            :valid-email-addresses="initialData.valid_email_addresses"
-            :field-info="initialData.email_account_field_info"
-          ></email-account>
+          <div v-show="matchingAccounts.has('pk{{ email_account.pk }}')">
+            <email-account
+              :initial-expanded="initialData.num_email_accounts === 1"
+              v-model:pk="emailAccountsData.pk{{ email_account.pk }}.pk"
+              v-model:url="emailAccountsData.pk{{ email_account.pk }}.url"
+              v-model:email-address="emailAccountsData.pk{{ email_account.pk }}.email_address"
+              v-model:delivery-methods-url="emailAccountsData.pk{{ email_account.pk }}.delivery_methods_url"
+              v-model:message-filter-rules="emailAccountsData.pk{{ email_account.pk }}.message_filter_rules"
+              v-model:num-bounces="emailAccountsData.pk{{ email_account.pk }}.num_bounces"
+              v-model:deactivated="emailAccountsData.pk{{ email_account.pk }}.deactivated"
+              v-model:deactivated-reason="emailAccountsData.pk{{ email_account.pk }}.deactivated_reason"
+              :dm-total="emailAccountsData.pk{{ email_account.pk }}.dm_total"
+              :dm-enabled="emailAccountsData.pk{{ email_account.pk }}.dm_enabled"
+              :aliased-from="emailAccountsData.pk{{ email_account.pk }}.aliased_from"
+              v-model:scan-incoming-spam="emailAccountsData.pk{{ email_account.pk }}.scan_incoming_spam"
+              :refresh-aliased-from="refreshAliasedFrom"
+              :valid-email-addresses="initialData.valid_email_addresses"
+              :field-info="initialData.email_account_field_info"
+            ></email-account>
+          </div>
         {% endfor %}
       {% else %}
         <div class="notification is-info is-light">

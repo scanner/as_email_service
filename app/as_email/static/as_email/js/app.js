@@ -1,6 +1,6 @@
 // AS Email App Vue/JS file
 //
-import { createApp, reactive } from "vue";
+import { computed, createApp, reactive, ref } from "vue";
 import EmailAccount from "as-email/email-account";
 
 // Get the data that the as_email service filled the document with that
@@ -52,7 +52,19 @@ const app = createApp({
     EmailAccount,
   },
   setup() {
+    const accountFilter = ref("");
+    const matchingAccounts = computed(() => {
+      const query = accountFilter.value.trim().toLowerCase();
+      return new Set(
+        Object.keys(emailAccountsData).filter((key) =>
+          emailAccountsData[key].email_address.toLowerCase().includes(query),
+        ),
+      );
+    });
+
     return {
+      accountFilter,
+      matchingAccounts,
       emailAccountsData,
       initialData,
       refreshAliasedFrom,
